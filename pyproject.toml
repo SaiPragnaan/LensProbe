@@ -6,7 +6,9 @@ requires-python = ">=3.10"
 dependencies = [
   "accelerate>=0.34",
   "datasets>=2.20",
+  "groq>=0.18",
   "numpy>=1.26",
+  "python-dotenv>=1.0",
   "safetensors>=0.4",
   "torch>=2.3",
   "tqdm>=4.66",
@@ -15,6 +17,7 @@ dependencies = [
 
 [project.scripts]
 lensprobe-generate = "lensprobe.generate:main"
+lensprobe-judge = "lensprobe.judge:main"
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
