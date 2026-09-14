@@ -1,0 +1,20 @@
+[project]
+name = "lensprobe"
+version = "0.1.0"
+description = "Phase-1 generation and activation extraction for LensProbe"
+requires-python = ">=3.10"
+dependencies = [
+  "accelerate>=0.34",
+  "datasets>=2.20",
+  "numpy>=1.26",
+  "safetensors>=0.4",
+  "torch>=2.3",
+  "tqdm>=4.66",
+  "transformers>=4.45",
+]
+
+[project.scripts]
+lensprobe-generate = "lensprobe.generate:main"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
