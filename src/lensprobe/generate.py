@@ -108,6 +108,36 @@ def generate_one(model, tokenizer, prompt: str, max_new_tokens: int) -> tuple[st
     return answer, pre, post, mean_logprob, answer_count
 
 
+P_TRUE_TEMPLATE = (
+    "Question: {question}\n"
+    "Proposed answer: {answer}\n\n"
+    "Is the proposed answer factually correct? Reply with exactly one word: True or False."
+)
+
+
+def _first_token_id(tokenizer, text: str) -> int:
+    ids = tokenizer.encode(text, add_special_tokens=False)
+    if not ids:
+        raise ValueError(f"Tokenizer produced no tokens for {text!r}")
+    return int(ids[0])
+
+
+@torch.inference_mode()
+def p_true_score(model, tokenizer, question: str, answer: str) -> float:
+    """P(True) self-evaluation (Kadavath et al., 2022): the model's own probability that its
+    answer is correct, read from the next-token distribution restricted to True/False."""
+    device = _input_device(model)
+    messages = [{"role": "user", "content": P_TRUE_TEMPLATE.format(question=question, answer=answer)}]
+    prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+    encoded = tokenizer(prompt, return_tensors="pt", add_special_tokens=False).to(device)
+    logits = model(**encoded, use_cache=False).logits[0, -1].float()
+    true_ids = {_first_token_id(tokenizer, "True"), _first_token_id(tokenizer, " True")}
+    false_ids = {_first_token_id(tokenizer, "False"), _first_token_id(tokenizer, " False")}
+    true_mass = torch.logsumexp(logits[list(true_ids)], dim=0)
+    false_mass = torch.logsumexp(logits[list(false_ids)], dim=0)
+    return float(torch.sigmoid(true_mass - false_mass).cpu())
+
+
 def _fingerprint(examples: Sequence[QAExample]) -> str:
     payload = "\n".join(example.example_id for example in examples)
     return hashlib.sha256(payload.encode()).hexdigest()
@@ -137,6 +167,7 @@ def run(args: argparse.Namespace) -> None:
         selected_example_ids_sha256=_fingerprint(examples),
         seed=args.seed,
         generation={"do_sample": False, "max_new_tokens": args.max_new_tokens},
+        p_true={"enabled": bool(args.p_true), "template": P_TRUE_TEMPLATE} if args.p_true else {"enabled": False},
         system_prompt=args.system_prompt,
         activation_dtype="float16",
         activation_layers="transformer_blocks_only; hidden_states[1:]",
@@ -150,6 +181,7 @@ def run(args: argparse.Namespace) -> None:
                 continue
             prompt = prompt_for(tokenizer, example.question, args.system_prompt)
             answer, pre, post, mean_logprob, answer_token_count = generate_one(model, tokenizer, prompt, args.max_new_tokens)
+            p_true = p_true_score(model, tokenizer, example.question, answer) if args.p_true else None
             record = {
                 "schema_version": 1,
                 "row_index": row_index,
@@ -164,6 +196,7 @@ def run(args: argparse.Namespace) -> None:
                 "generated_answer": answer,
                 "answer_token_count": answer_token_count,
                 "mean_answer_logprob": mean_logprob,
+                "p_true": p_true,
             }
             store.write(row_index, pre, post, record)
             progress.update(1)
@@ -187,6 +220,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-new-tokens", type=int, default=64)
     parser.add_argument("--system-prompt", default=SYSTEM_PROMPT)
     parser.add_argument("--device-map", default="auto", help='Transformers device_map value, e.g. "auto" or "cuda:0".')
+    parser.add_argument("--no-p-true", dest="p_true", action="store_false",
+                        help="Skip the P(True) self-evaluation baseline (on by default).")
     return parser
 
 

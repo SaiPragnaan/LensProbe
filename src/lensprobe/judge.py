@@ -215,17 +215,20 @@ def run(args: argparse.Namespace) -> None:
     api_keys = list(dict.fromkeys(key.strip() for key in raw_keys.split(",") if key.strip()))
     if not api_keys:
         raise RuntimeError("GROQ_API_KEY(S) is missing. Put it in .env or export it before running.")
-    if args.daily_request_cap > 1000:
-        raise ValueError("daily-request-cap must not exceed Groq's stated 1,000 RPD free-tier limit.")
-    if args.seconds_between_requests < DEFAULT_SECONDS_BETWEEN_REQUESTS:
-        raise ValueError(f"seconds-between-requests must be at least {DEFAULT_SECONDS_BETWEEN_REQUESTS}.")
+    if not args.paid_tier:
+        if args.daily_request_cap > 1000:
+            raise ValueError("daily-request-cap must not exceed Groq's stated 1,000 RPD free-tier limit (use --paid-tier on a paid plan).")
+        if args.seconds_between_requests < DEFAULT_SECONDS_BETWEEN_REQUESTS:
+            raise ValueError(f"seconds-between-requests must be at least {DEFAULT_SECONDS_BETWEEN_REQUESTS} on the free tier (use --paid-tier on a paid plan).")
+    elif args.seconds_between_requests <= 0:
+        raise ValueError("seconds-between-requests must be positive.")
     records = read_records(args.records)
     if args.limit is not None:
         if args.limit < 1:
             raise ValueError("limit must be at least 1")
         records = records[:args.limit]
     store = JudgmentStore(args.output_dir)
-    ledger = UsageLedger(args.output_dir.parent / "groq_request_ledger.jsonl")
+    ledger = UsageLedger(args.ledger or (args.output_dir.parent / "groq_request_ledger.jsonl"))
     pending = [record for record in records if record["example_id"] not in store.successful_ids]
     store.write_manifest(
         schema_version=1, records_path=str(args.records), input_examples=len(records),
@@ -233,7 +236,7 @@ def run(args: argparse.Namespace) -> None:
         verdicts=sorted(VERDICTS), started_or_resumed_at=datetime.now(timezone.utc).isoformat(),
         rate_limit_policy={
             "keys_configured": len(api_keys), "daily_request_cap_per_key": args.daily_request_cap,
-            "seconds_between_requests_per_key": args.seconds_between_requests,
+            "seconds_between_requests_per_key": args.seconds_between_requests, "paid_tier": bool(args.paid_tier),
             "max_completion_tokens": 256, "usage_ledger": str(ledger.path),
         },
     )
@@ -292,6 +295,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--limit", type=int, default=None, help="Judge only the first N deterministic records (for a dry run).")
     parser.add_argument("--daily-request-cap", type=int, default=DEFAULT_DAILY_REQUEST_CAP)
     parser.add_argument("--seconds-between-requests", type=float, default=DEFAULT_SECONDS_BETWEEN_REQUESTS)
+    parser.add_argument("--ledger", type=Path, default=None,
+                        help="Shared request ledger; pass one path for all models so daily caps are counted together.")
+    parser.add_argument("--paid-tier", action="store_true",
+                        help="On a paid Groq plan: lift the free-tier caps; set --daily-request-cap and "
+                             "--seconds-between-requests to your plan's limits.")
     return parser
 
 
