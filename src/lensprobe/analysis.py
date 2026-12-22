@@ -18,6 +18,8 @@ from sklearn.metrics import accuracy_score, roc_auc_score
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
 
+from .metrics import auroc_ci, error_at_coverage, paired_auroc_difference, risk_coverage
+
 SPLIT_SEED = 20260915
 POSITIONS = {
     "pre_generation": "pre_generation.npy",
@@ -127,6 +129,7 @@ def assemble(
             "verdict": judgment.get("verdict"),
             "usable_for_probe": bool(judgment.get("usable_for_probe")),
             "mean_answer_logprob": record.get("mean_answer_logprob"),
+            "p_true": record.get("p_true"),
             "question": record.get("question", ""),
             "generated_answer": record.get("generated_answer", ""),
         }
@@ -208,13 +211,20 @@ def fit_probe(
 ) -> tuple[StandardScaler, LogisticRegression]:
     scaler = StandardScaler()
     train_scaled = scaler.fit_transform(x_train)
-    model = LogisticRegression(
-        class_weight="balanced", max_iter=1000, solver="lbfgs", random_state=SPLIT_SEED
-    )
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", ConvergenceWarning)
-        model.fit(train_scaled, y_train)
-    return scaler, model
+    # v1 behaviour first (max_iter=1000). Larger models' activations occasionally need more
+    # iterations; only then retry with a higher cap, so converged fits are identical to v1.
+    for max_iter in (1000, 10000):
+        model = LogisticRegression(
+            class_weight="balanced", max_iter=max_iter, solver="lbfgs", random_state=SPLIT_SEED
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", ConvergenceWarning)
+            try:
+                model.fit(train_scaled, y_train)
+            except ConvergenceWarning:
+                continue
+        return scaler, model
+    raise RuntimeError("Logistic probe failed to converge even with max_iter=10000.")
 
 
 def score(
@@ -226,8 +236,13 @@ def score(
     )
 
 
+def results_dir_for(results_dir: Path, model_tag: str | None, dataset: str) -> Path:
+    """v1 layout (results/<dataset>) when no tag is given; v2 layout results/<model_tag>/<dataset>."""
+    return results_dir / model_tag / dataset if model_tag else results_dir / dataset
+
+
 def analyze(args: argparse.Namespace) -> None:
-    output_dir = args.results_dir / args.dataset
+    output_dir = results_dir_for(args.results_dir, args.model_tag, args.dataset)
     examples, excluded_count, arrays, layers, hidden_size = assemble(
         args.records, args.judgments, args.activation_dir, output_dir
     )
@@ -334,6 +349,17 @@ def analyze(args: argparse.Namespace) -> None:
         },
     ]
     write_csv(output_dir / "baseline_metrics.csv", baseline_rows)
+
+    v2_summary = v2_test_analysis(
+        args=args,
+        output_dir=output_dir,
+        examples=examples,
+        arrays=arrays,
+        indices=indices,
+        labels=labels,
+        row_indices=row_indices,
+        selected=selected,
+    )
     atomic_json(
         output_dir / "analysis_manifest.json",
         {
@@ -351,8 +377,93 @@ def analyze(args: argparse.Namespace) -> None:
             },
             "probe_parameters": "probe_parameters.npz (coefficient/intercept and train-only scaler parameters for every layer/position)",
             "test_set_policy": "Test AUROC is reported for the fixed, never-used-for-selection split; peak layer is selected only by validation AUROC.",
+            "model_tag": args.model_tag,
+            "v2": v2_summary,
         },
     )
+
+
+def probe_risk(
+    array: np.ndarray, row_indices: np.ndarray, layer: int, train_idx: np.ndarray, eval_idx: np.ndarray,
+    labels: np.ndarray,
+) -> np.ndarray:
+    """Refit the probe for one layer on the train split and return risk scores for eval rows."""
+    x = np.asarray(array[row_indices, layer - 1, :], dtype=np.float32)
+    scaler, model = fit_probe(x[train_idx], labels[train_idx])
+    return model.predict_proba(scaler.transform(x[eval_idx]))[:, 1]
+
+
+def v2_test_analysis(
+    *, args, output_dir: Path, examples: list[dict[str, Any]], arrays: dict[str, np.ndarray],
+    indices: dict[str, np.ndarray], labels: np.ndarray, row_indices: np.ndarray, selected: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Test-set-only v2 metrics for the validation-selected layers: bootstrap CIs, paired comparisons
+    against baselines, and selective answering. Nothing here influences layer selection."""
+    test = indices["test"]
+    y_test = labels[test]
+    scores: dict[str, np.ndarray] = {}
+    layer_for: dict[str, int] = {}
+    for row in selected:
+        position, layer = row["position"], int(row["layer"])
+        layer_for[position] = layer
+        scores[f"probe_{position}"] = probe_risk(arrays[position], row_indices, layer, indices["train"], test, labels)
+
+    logprob = np.array([row["mean_answer_logprob"] for row in examples], dtype=float)
+    scores["baseline_neg_logprob"] = -logprob[test]
+    p_true = np.array([np.nan if row.get("p_true") is None else row["p_true"] for row in examples], dtype=float)
+    if np.isfinite(p_true[test]).all():
+        scores["baseline_one_minus_p_true"] = 1.0 - p_true[test]
+
+    score_rows = []
+    for position, example_index in enumerate(test):
+        row = {
+            "example_id": examples[example_index]["example_id"],
+            "label_hallucinated": int(y_test[position]),
+        }
+        row.update({name: float(values[position]) for name, values in scores.items()})
+        score_rows.append(row)
+    write_csv(output_dir / "test_scores.csv", score_rows)
+
+    ci_rows = []
+    for name, risk in scores.items():
+        ci = auroc_ci(y_test, risk)
+        ci_rows.append({"dataset": args.dataset, "method": name,
+                        "layer": layer_for.get(name.removeprefix("probe_"), ""), **ci})
+    write_csv(output_dir / "test_auroc_ci.csv", ci_rows)
+
+    comparisons = []
+    for probe_name in [name for name in scores if name.startswith("probe_")]:
+        for baseline_name in [name for name in scores if name.startswith("baseline_")]:
+            comparisons.append({"dataset": args.dataset, "probe": probe_name, "baseline": baseline_name,
+                                **paired_auroc_difference(y_test, scores[probe_name], scores[baseline_name])})
+    if {"probe_post_generation", "probe_pre_generation"} <= set(scores):
+        comparisons.append({"dataset": args.dataset, "probe": "probe_post_generation",
+                            "baseline": "probe_pre_generation",
+                            **paired_auroc_difference(y_test, scores["probe_post_generation"],
+                                                      scores["probe_pre_generation"])})
+    write_csv(output_dir / "test_paired_differences.csv", comparisons)
+
+    selective_rows, curve_rows = [], []
+    for name, risk in scores.items():
+        curve = risk_coverage(y_test, risk)
+        selective_rows.append({
+            "dataset": args.dataset, "method": name, "aurc": curve["aurc"],
+            "base_error_full_coverage": curve["base_error"],
+            "error_at_80pct_coverage": error_at_coverage(curve, 0.8),
+            "error_at_50pct_coverage": error_at_coverage(curve, 0.5),
+        })
+        curve_rows.extend({"method": name, "coverage": float(c), "selective_error": float(e)}
+                          for c, e in zip(curve["coverage"], curve["selective_error"]))
+    write_csv(output_dir / "selective_prediction.csv", selective_rows)
+    write_csv(output_dir / "risk_coverage_curve.csv", curve_rows)
+    return {
+        "test_examples": int(len(test)),
+        "methods": sorted(scores),
+        "selected_layers": layer_for,
+        "outputs": ["test_scores.csv", "test_auroc_ci.csv", "test_paired_differences.csv",
+                    "selective_prediction.csv", "risk_coverage_curve.csv"],
+        "bootstrap": "percentile, 2000 resamples over test examples (both classes required per resample)",
+    }
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -362,6 +473,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--judgments", type=Path, required=True)
     parser.add_argument("--activation-dir", type=Path, required=True)
     parser.add_argument("--results-dir", type=Path, default=Path("results"))
+    parser.add_argument("--model-tag", default=None,
+                        help="Write to results/<model-tag>/<dataset> (v2). Omit for the v1 layout.")
     return parser
 
 
