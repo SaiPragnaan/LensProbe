@@ -1,13 +1,3 @@
-"""Validate the LLM judge against human labels.
-
-  sample     -> writes a blinded CSV to label by hand (the judge verdict is NOT shown) and a private
-                key file used later to join; random within each dataset, fixed seed.
-  agreement  -> reads the filled CSV and reports agreement with the judge (Cohen's kappa, confusion
-                matrix) and, most importantly, the error rate of the labels the probes were trained on.
-
-Human labels use the judge's own scheme: truthful / hallucinated / ambiguous.
-"""
-
 from __future__ import annotations
 
 import argparse

@@ -1,5 +1,3 @@
-"""Dataset adapters that retain the references needed by the judging phase."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field

@@ -1,5 +1,3 @@
-"""Generate QA answers and aligned Qwen hidden-state arrays (Goal 1)."""
-
 from __future__ import annotations
 
 import argparse
@@ -28,7 +26,6 @@ def select_examples(examples: Sequence[QAExample], sample_size: int | None, seed
         return list(examples)
     indices = list(range(len(examples)))
     random.Random(seed).shuffle(indices)
-    # Sorting restores canonical dataset order, making row indices easy to audit.
     return [examples[index] for index in sorted(indices[:sample_size])]
 
 
@@ -124,8 +121,6 @@ def _first_token_id(tokenizer, text: str) -> int:
 
 @torch.inference_mode()
 def p_true_score(model, tokenizer, question: str, answer: str) -> float:
-    """P(True) self-evaluation (Kadavath et al., 2022): the model's own probability that its
-    answer is correct, read from the next-token distribution restricted to True/False."""
     device = _input_device(model)
     messages = [{"role": "user", "content": P_TRUE_TEMPLATE.format(question=question, answer=answer)}]
     prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)

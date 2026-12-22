@@ -122,7 +122,6 @@ class JudgmentStore:
             writer.writerows(rows)
 
 class UsageLedger:
-    """One durable request counter shared by all Goal-2 dataset runs."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -169,7 +168,6 @@ def judge_payload(record: dict[str, Any]) -> str:
 
 
 def key_fingerprint(api_key: str) -> str:
-    """Audit which credential was used without ever writing the secret to disk."""
     return hashlib.sha256(api_key.encode()).hexdigest()[:12]
 
 
@@ -249,8 +247,6 @@ def run(args: argparse.Namespace) -> None:
             "Add independently quota-bearing keys, lower the dataset size, or resume after the daily reset."
         )
 
-    # Each credential has its own serial lane. One request per non-empty lane is
-    # issued concurrently, then all lanes wait before their next request.
     lanes = [[] for _ in api_keys]
     next_key = 0
     for record in pending:
