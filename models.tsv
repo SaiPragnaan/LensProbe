@@ -1,0 +1,9 @@
+# tag	hf_id	params_b	family
+# Edit freely. Llama-3.1 is gated on Hugging Face: accept the licence and `huggingface-cli login` first,
+# or comment it out and use the OLMo line instead.
+qwen2.5-0.5b	Qwen/Qwen2.5-0.5B-Instruct	0.5	qwen
+qwen2.5-1.5b	Qwen/Qwen2.5-1.5B-Instruct	1.5	qwen
+qwen2.5-3b	Qwen/Qwen2.5-3B-Instruct	3	qwen
+qwen2.5-7b	Qwen/Qwen2.5-7B-Instruct	7	qwen
+llama3.1-8b	meta-llama/Llama-3.1-8B-Instruct	8	llama
+# olmo2-7b	allenai/OLMo-2-1124-7B-Instruct	7	olmo
